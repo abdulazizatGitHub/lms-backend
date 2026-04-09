@@ -1,0 +1,282 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// 🟠 Staff Role (enterprise RBAC)
+enum StaffRole {
+  SuperAdmin
+  Admin
+  Receptionist
+  Phlebotomy
+
+  @@map("staff_role")
+}
+
+// 🔵 Visit / Token Status
+enum VisitStatus {
+  registered
+  sample_collected
+  in_process
+  completed
+  delivered
+
+  @@map("visit_status")
+}
+
+// 🟢 Test Status
+enum TestStatus {
+  pending
+  assigned
+  in_progress
+  completed
+  verified
+
+  @@map("test_status")
+}
+
+// 🟣 Report Status
+enum ReportStatus {
+  draft
+  generated
+  reviewed
+  finalized
+  delivered
+
+  @@map("report_status")
+}
+
+// ── Audit Logs ───────────────────────────────────────────
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @map("user_id")
+  action      String // e.g., CREATE_PATIENT, UPDATE_REPORT
+  entityType  String   @map("entity_type") // patient, report, token, etc.
+  entityId    String   @map("entity_id")
+  description String
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@index([entityType, entityId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ── Refresh Token Sessions (per-device session management) ──
+model RefreshTokenSession {
+  id        String    @id @default(uuid()) @db.Uuid
+  staffId   String    @map("staff_id") @db.Uuid
+  staff     Staff     @relation(fields: [staffId], references: [id], onDelete: Cascade)
+  tokenHash String    @map("token_hash") // bcrypt hash of refresh token
+  userAgent String?   @map("user_agent") // User-Agent header from browser
+  ipAddress String?   @map("ip_address") // Client IP address
+  expiresAt DateTime  @map("expires_at")
+  revokedAt DateTime? @map("revoked_at") // null = active, set = revoked
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  @@index([staffId])
+  @@index([expiresAt])
+  @@index([revokedAt])
+  @@map("refresh_token_sessions")
+}
+
+// ── Staff ────────────────────────────────────────────────
+model Staff {
+  id                   String                @id @default(uuid()) @db.Uuid
+  name                 String
+  fatherName           String                @map("father_name")
+  gender               String
+  dateOfBirth          DateTime              @map("date_of_birth") @db.Date
+  role                 StaffRole
+  shift                String
+  contactNumber        String                @unique @map("contact_number")
+  cnic                 String                @unique
+  address              String
+  email                String                @unique
+  imagePublicId        String                @map("image_public_id")
+  imageUrl             String                @map("image_url")
+  empId                String                @unique @map("emp_id")
+  password             String
+  forcePasswordChange  Boolean               @default(true) @map("force_password_change")
+  resetCode            String?               @map("reset_code")
+  resetCodeExpiry      DateTime?             @map("reset_code_expiry")
+  refreshTokenSessions RefreshTokenSession[]
+
+  // Enterprise Fields
+  isDeleted Boolean   @default(false) @map("is_deleted")
+  deletedAt DateTime? @map("deleted_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([email])
+  @@index([cnic])
+  @@index([empId])
+  @@index([isDeleted])
+  @@index([createdAt])
+  @@map("staff")
+}
+
+// ── Patient ──────────────────────────────────────────────
+model Patient {
+  id              String    @id @default(uuid()) @db.Uuid
+  name            String
+  gender          String
+  age             Int?
+  dateOfBirth     DateTime? @map("date_of_birth") @db.Date
+  cnic            String    @unique
+  mobileNumber    String    @unique @map("mobile_number")
+  address         String
+  email           String?
+  refDoctor       String?   @map("ref_doctor")
+  internalRemarks String?   @map("internal_remarks")
+  patientRemarks  String?   @map("patient_remarks")
+  pin             String    @unique // Medical Record Number
+  tokens          Token[]
+
+  // Enterprise Fields
+  isDeleted Boolean   @default(false) @map("is_deleted")
+  deletedAt DateTime? @map("deleted_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([pin])
+  @@index([cnic])
+  @@index([mobileNumber])
+  @@index([isDeleted])
+  @@index([createdAt])
+  @@map("patient")
+}
+
+// ── Test ─────────────────────────────────────────────────
+model Test {
+  id             String         @id @default(uuid()) @db.Uuid
+  code           String         @unique
+  name           String
+  type           String
+  price          Decimal        @db.Decimal(10, 2)
+  section        String
+  sampleType     String         @map("sample_type")
+  sampleQuantity String         @map("sample_quantity")
+  unit           String
+  maleFrom       Decimal        @map("male_from") @db.Decimal(10, 2)
+  maleTo         Decimal        @map("male_to") @db.Decimal(10, 2)
+  femaleFrom     Decimal        @map("female_from") @db.Decimal(10, 2)
+  femaleTo       Decimal        @map("female_to") @db.Decimal(10, 2)
+  tokenTests     TokenTest[]
+  reportResults  ReportResult[]
+
+  // Enterprise Fields
+  isDeleted Boolean   @default(false) @map("is_deleted")
+  deletedAt DateTime? @map("deleted_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([code])
+  @@index([isDeleted])
+  @@index([createdAt])
+  @@map("test")
+}
+
+// ── Token (Visit) ────────────────────────────────────────
+model Token {
+  id          String      @id @default(uuid()) @db.Uuid
+  tokenNumber String      @unique @map("token_number")
+  patientId   String      @map("patient_id") @db.Uuid
+  patient     Patient     @relation(fields: [patientId], references: [id])
+  grandTotal  Decimal     @map("grand_total") @db.Decimal(10, 2)
+  generatedBy String      @map("generated_by")
+  status      VisitStatus @default(registered)
+  remark      String?
+  tokenTests  TokenTest[]
+  reports     Report[]
+
+  // Enterprise Fields
+  isDeleted Boolean   @default(false) @map("is_deleted")
+  deletedAt DateTime? @map("deleted_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([tokenNumber], map: "token_token_number")
+  @@index([patientId], map: "token_patient_id")
+  @@index([status], map: "token_status")
+  @@index([createdAt], map: "token_created_at")
+  @@index([isDeleted])
+  @@map("token")
+}
+
+// ── TokenTest (Join for Token ↔ Test) ───────────────────
+model TokenTest {
+  id          String     @id @default(uuid()) @db.Uuid
+  tokenId     String     @map("token_id") @db.Uuid
+  token       Token      @relation(fields: [tokenId], references: [id])
+  testId      String     @map("test_id") @db.Uuid
+  test        Test       @relation(fields: [testId], references: [id])
+  priceAtSale Decimal    @map("price_at_sale") @db.Decimal(10, 2)
+  status      TestStatus @default(pending)
+
+  @@index([tokenId], map: "token_test_token_id")
+  @@index([testId], map: "token_test_test_id")
+  @@index([status], map: "token_test_status")
+  @@map("token_test")
+}
+
+// ── Report ───────────────────────────────────────────────
+model Report {
+  id          String         @id @default(uuid()) @db.Uuid
+  tokenId     String         @map("token_id") @db.Uuid
+  token       Token          @relation(fields: [tokenId], references: [id])
+  remarks     String?
+  generatedBy String?        @map("generated_by")
+  status      ReportStatus   @default(draft)
+  results     ReportResult[]
+
+  // Enterprise Fields
+  isDeleted Boolean   @default(false) @map("is_deleted")
+  deletedAt DateTime? @map("deleted_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([tokenId], map: "report_token_id")
+  @@index([status], map: "report_status")
+  @@index([createdAt], map: "report_created_at")
+  @@index([isDeleted])
+  @@map("report")
+}
+
+// ── ReportResult (Join for Report ↔ Test) ────────────────
+model ReportResult {
+  id       String  @id @default(uuid()) @db.Uuid
+  reportId String  @map("report_id") @db.Uuid
+  report   Report  @relation(fields: [reportId], references: [id])
+  testId   String  @map("test_id") @db.Uuid
+  test     Test    @relation(fields: [testId], references: [id])
+  result   Decimal @db.Decimal(10, 2)
+  status   String
+
+  @@index([reportId], map: "report_result_report_id")
+  @@index([testId], map: "report_result_test_id")
+  @@map("report_result")
+}
+
+// ── Sale ─────────────────────────────────────────────────
+model Sale {
+  id            String   @id @default(uuid()) @db.Uuid
+  user          String
+  date          DateTime @db.Date
+  closingNumber String   @map("closing_number")
+  totalTokens   Int      @map("total_tokens")
+  totalAmount   Decimal  @map("total_amount") @db.Decimal(10, 2)
+  remarks       String?
+
+  @@index([date])
+  @@map("sale")
+}
